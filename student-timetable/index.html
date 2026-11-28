@@ -62,14 +62,26 @@ async function load(){
   const curSession=(sessions||[]).find(s=>s.is_current)||sessions?.[0]||null;
   const sessionId=curSession?.id||'';
   const currentTerm=(terms||[]).find(t=>t.is_current&&t.session_id===sessionId)||null;
-  const [{data:enrollment,error:enrollErr},{data:school,error:schoolErr}]=await Promise.all([
-   sessionId?supabase.from('enrollments').select('id,class_id,status,created_at,classes(name)')
+  const [{data:currentEnrollment,error:currentEnrollErr},{data:school,error:schoolErr}]=await Promise.all([
+   sessionId?supabase.from('enrollments').select('id,class_id,status,created_at,session_id,classes(name)')
     .eq('student_id',student.id).eq('session_id',sessionId).eq('status','ACTIVE')
     .order('created_at',{ascending:false}).limit(1).maybeSingle():Promise.resolve({data:null,error:null}),
    supabase.from('school_settings').select('school_name,motto,logo_url').limit(1).maybeSingle()
   ]);
-  if(enrollErr)throw enrollErr;
+  if(currentEnrollErr)throw currentEnrollErr;
   if(schoolErr)console.warn('School settings could not load:',schoolErr);
+  // Some student accounts still have their active class linked to the
+  // previous session. Use that active class as a fallback rather than
+  // falsely reporting that the student has no class assignment.
+  let enrollment=currentEnrollment;
+  if(!enrollment){
+   const {data:previousEnrollment,error:previousEnrollErr}=await supabase.from('enrollments')
+    .select('id,class_id,status,created_at,session_id,classes(name)')
+    .eq('student_id',student.id).eq('status','ACTIVE')
+    .order('created_at',{ascending:false}).limit(1).maybeSingle();
+   if(previousEnrollErr)throw previousEnrollErr;
+   enrollment=previousEnrollment||null;
+  }
 
   const name=[student.first_name,student.middle_name,student.last_name].filter(Boolean).join(' ')||'Student';
   const className=enrollment?.classes?.name||'Class not assigned';
@@ -101,7 +113,8 @@ async function load(){
   let timetableSessionName=sessionName, timetableTermName=termName;
   if(enrollment?.class_id){
    let q=null;
-   if(sessionId&&currentTerm?.id){
+   const enrollmentSessionId=enrollment.session_id||sessionId;
+   if(enrollmentSessionId&&currentTerm?.id&&enrollmentSessionId===sessionId){
     q=await supabase.from('timetables')
     .select('id,day_of_week,start_time,end_time,room,subject_id,published,term_id,session_id')
     .eq('class_id',enrollment.class_id)
