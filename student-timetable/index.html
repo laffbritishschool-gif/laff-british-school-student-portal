@@ -50,14 +50,17 @@ async function load(){
   if(studentErr)throw studentErr;
   if(!student)throw Error('Student profile not found. Please contact the school office.');
 
-  const [{data:curSession,error:sessionErr},{data:term,error:termErr}]=await Promise.all([
-   supabase.from('academic_sessions').select('id,name').eq('is_current',true).order('starts_on',{ascending:false}).limit(1).maybeSingle(),
-   supabase.from('terms').select('id,name,session_id').eq('is_current',true).order('starts_on',{ascending:false}).limit(1).maybeSingle()
+  const [{data:sessions,error:sessionErr},{data:term,error:termErr}]=await Promise.all([
+   supabase.from('academic_sessions').select('id,name,is_current,starts_on').order('starts_on',{ascending:false}),
+   supabase.from('terms').select('id,name,session_id,is_current,starts_on').eq('is_current',true).order('starts_on',{ascending:false}).limit(1).maybeSingle()
   ]);
   if(sessionErr)throw sessionErr;
   if(termErr)throw termErr;
 
-  const sessionId=curSession?.id||term?.session_id||'';
+  // A term belongs to one academic session. Prefer that relationship so
+  // the student timetable never combines a current term with another session.
+  const sessionId=term?.session_id||sessions?.find(s=>s.is_current)?.id||'';
+  const curSession=(sessions||[]).find(s=>s.id===sessionId)||null;
   const [{data:enrollment,error:enrollErr},{data:school,error:schoolErr}]=await Promise.all([
    sessionId?supabase.from('enrollments').select('id,class_id,status,created_at,classes(name)')
     .eq('student_id',student.id).eq('session_id',sessionId).eq('status','ACTIVE')
