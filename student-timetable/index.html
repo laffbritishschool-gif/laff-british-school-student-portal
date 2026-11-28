@@ -50,17 +50,18 @@ async function load(){
   if(studentErr)throw studentErr;
   if(!student)throw Error('Student profile not found. Please contact the school office.');
 
-  const [{data:sessions,error:sessionErr},{data:term,error:termErr}]=await Promise.all([
+  const [{data:sessions,error:sessionErr},{data:terms,error:termErr}]=await Promise.all([
    supabase.from('academic_sessions').select('id,name,is_current,starts_on').order('starts_on',{ascending:false}),
-   supabase.from('terms').select('id,name,session_id,is_current,starts_on').eq('is_current',true).order('starts_on',{ascending:false}).limit(1).maybeSingle()
+   supabase.from('terms').select('id,name,session_id,is_current,starts_on').order('starts_on',{ascending:false})
   ]);
   if(sessionErr)throw sessionErr;
   if(termErr)throw termErr;
 
-  // A term belongs to one academic session. Prefer that relationship so
-  // the student timetable never combines a current term with another session.
-  const sessionId=term?.session_id||sessions?.find(s=>s.is_current)?.id||'';
-  const curSession=(sessions||[]).find(s=>s.id===sessionId)||null;
+  // Students are enrolled by academic session. Do not let a current term
+  // from an older session hide a valid current-session class enrollment.
+  const curSession=(sessions||[]).find(s=>s.is_current)||sessions?.[0]||null;
+  const sessionId=curSession?.id||'';
+  const currentTerm=(terms||[]).find(t=>t.is_current&&t.session_id===sessionId)||null;
   const [{data:enrollment,error:enrollErr},{data:school,error:schoolErr}]=await Promise.all([
    sessionId?supabase.from('enrollments').select('id,class_id,status,created_at,classes(name)')
     .eq('student_id',student.id).eq('session_id',sessionId).eq('status','ACTIVE')
@@ -72,7 +73,7 @@ async function load(){
 
   const name=[student.first_name,student.middle_name,student.last_name].filter(Boolean).join(' ')||'Student';
   const className=enrollment?.classes?.name||'Class not assigned';
-  const termName=term?.name?.replaceAll('_',' ')||'Current term';
+  const termName=currentTerm?.name?.replaceAll('_',' ')||'Term not set for current session';
   const sessionName=curSession?.name||'Current session';
 
   $('tbStudentName').textContent=name;
@@ -91,17 +92,52 @@ async function load(){
   setShellStudent(name,student.student_id,className,photo);
 
   let rows=[];
-  if(enrollment?.class_id&&sessionId&&term?.id){
-   const q=await supabase.from('timetables')
+  let timetableSessionName=sessionName, timetableTermName=termName;
+  if(enrollment?.class_id){
+   let q=null;
+   if(sessionId&&currentTerm?.id){
+    q=await supabase.from('timetables')
     .select('id,day_of_week,start_time,end_time,room,subject_id,published,term_id,session_id')
     .eq('class_id',enrollment.class_id)
     .eq('session_id',sessionId)
-    .eq('term_id',term.id)
+    .eq('term_id',currentTerm.id)
     .eq('published',true)
     .order('day_of_week',{ascending:true})
     .order('start_time',{ascending:true});
-   if(q.error)throw q.error;
-   rows=q.data||[];
+   }
+   if(!q||!q.data?.length){
+    // The current academic session may not have a term/timetable created yet.
+    // In that case, show the latest published timetable for this class rather
+    // than incorrectly telling an actively enrolled student they have no class.
+    const fallbackQuery=await supabase.from('timetables')
+     .select('id,day_of_week,start_time,end_time,room,subject_id,published,term_id,session_id')
+     .eq('class_id',enrollment.class_id).eq('published',true)
+     .order('day_of_week',{ascending:true}).order('start_time',{ascending:true});
+    if(fallbackQuery.error)throw fallbackQuery.error;
+    const candidates=fallbackQuery.data||[];
+    const groups=new Map();
+    for(const row of candidates){
+     const key=row.session_id+'|'+row.term_id;
+     if(!groups.has(key))groups.set(key,[]);
+     groups.get(key).push(row);
+    }
+    const rank=key=>{
+     const [sid,tid]=key.split('|');
+     const s=(sessions||[]).find(x=>x.id===sid);
+     const t=(terms||[]).find(x=>x.id===tid);
+     return (s?.starts_on||'')+'|'+(t?.starts_on||'');
+    };
+    const chosen=[...groups.entries()].sort((a,b)=>rank(b[0]).localeCompare(rank(a[0])))[0];
+    if(chosen){
+     rows=chosen[1];
+     const [sid,tid]=chosen[0].split('|');
+     timetableSessionName=(sessions||[]).find(x=>x.id===sid)?.name||'Published timetable';
+     timetableTermName=(terms||[]).find(x=>x.id===tid)?.name?.replaceAll('_',' ')||'';
+    }
+   }else{
+    if(q.error)throw q.error;
+    rows=q.data||[];
+   }
    if(rows.length){
     const subjectIds=[...new Set(rows.map(r=>r.subject_id).filter(Boolean))];
     if(subjectIds.length){
@@ -119,6 +155,8 @@ async function load(){
    const d=dayMap[Number(r.day_of_week)]||String(r.day_of_week||'').trim();
    if(grouped[d])grouped[d].push(r);
   });
+
+  if(rows.length&&timetableSessionName!==sessionName){$('tbSession').textContent=[sessionName,'Showing published timetable: '+timetableSessionName,timetableTermName].filter(Boolean).join(' · ');}
 
   if(!rows.length){
    $('timetableGrid').innerHTML=`<div class="tb-empty"><b>No published timetable yet</b><br>${escapeHtml(enrollment?.class_id?'The school has not published a timetable for your current class, session and term.':'Your student account does not have an active class assignment for the current session.')}</div>`;
