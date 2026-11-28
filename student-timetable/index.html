@@ -88,8 +88,14 @@ async function load(){
   if(school?.motto)$('tbSchoolMotto').textContent=school.motto;
   if(school?.logo_url)$('tbSchoolLogo').src=school.logo_url;
 
-  const photo=await getStudentPhotoUrl(student.photo_url);
-  setShellStudent(name,student.student_id,className,photo);
+  // Render the student identity immediately. Passport signing is non-blocking
+  // so a slow Storage response cannot hold up the timetable.
+  setShellStudent(name,student.student_id,className,null);
+  if(student.photo_url){
+   getStudentPhotoUrl(student.photo_url).then(photo=>{
+    if(photo)setShellStudent(name,student.student_id,className,photo);
+   }).catch(err=>console.warn('Student photo could not load:',err));
+  }
 
   let rows=[];
   let timetableSessionName=sessionName, timetableTermName=termName;
@@ -179,6 +185,24 @@ async function load(){
   $('timetableGrid').innerHTML=`<div class="tb-empty"><b>Timetable could not load</b><br>${escapeHtml(e?.message||'Please try again later.')}</div>`;
  }
 }
-$('refreshTimetable')?.addEventListener('click',load);$('printTimetable')?.addEventListener('click',()=>window.print());load();
+let timetableLoading=false;
+async function refreshTimetable(){
+ if(timetableLoading)return;
+ timetableLoading=true;
+ const grid=$('timetableGrid');
+ const button=$('refreshTimetable');
+ if(button){button.disabled=true;button.textContent='Loading…';}
+ if(grid)grid.innerHTML='<div class="tb-loading"><span class="tb-spinner"></span> Loading your timetable…</div>';
+ const timeout=setTimeout(()=>{
+  if(grid?.querySelector('.tb-loading')){
+   grid.innerHTML='<div class="tb-empty"><b>This is taking longer than expected</b><br>Please check your internet connection and refresh. If it continues, contact the school office.</div>';
+  }
+ },15000);
+ try{await load();}
+ finally{clearTimeout(timeout);timetableLoading=false;if(button){button.disabled=false;button.textContent='Refresh Schedule';}}
+}
+$('refreshTimetable')?.addEventListener('click',refreshTimetable);
+$('printTimetable')?.addEventListener('click',()=>window.print());
+refreshTimetable();
 </script>
 </body></html>
